@@ -118,7 +118,7 @@ void set_dload_mode(int on)
 	dload_mode_enabled = on;
 }
 
-static bool get_dload_mode(void)
+static bool __maybe_unused get_dload_mode(void)
 {
 	return dload_mode_enabled;
 }
@@ -178,7 +178,7 @@ static void enable_emergency_dload_mode(void)
 	pr_err("dload mode is not enabled on target\n");
 }
 
-static bool get_dload_mode(void)
+static bool __maybe_unused get_dload_mode(void)
 {
 	return false;
 }
@@ -216,8 +216,6 @@ static void halt_spmi_pmic_arbiter(void)
 
 static void msm_restart_prepare(const char *cmd)
 {
-	bool need_warm_reset = false;
-
 #ifdef CONFIG_MSM_DLOAD_MODE
 
 	/* Write download mode flags if we're panic'ing
@@ -229,30 +227,10 @@ static void msm_restart_prepare(const char *cmd)
 			(in_panic || restart_mode == RESTART_DLOAD));
 #endif
 
-	if (qpnp_pon_check_hard_reset_stored()) {
-		/* Set warm reset as true when device is in dload mode
-		 *  or device doesn't boot up into recovery, bootloader or rtc.
-		 */
-		if (get_dload_mode() ||
-			((cmd != NULL && cmd[0] != '\0') &&
-			strcmp(cmd, "recovery") &&
-			strcmp(cmd, "bootloader") &&
-			strcmp(cmd, "rtc") &&
-			strcmp(cmd, "dm-verity device corrupted") &&
-			strcmp(cmd, "dm-verity enforcing") &&
-			strcmp(cmd, "keys clear")))
-			need_warm_reset = true;
-	} else {
-		need_warm_reset = (get_dload_mode() ||
-				(cmd != NULL && cmd[0] != '\0'));
-	}
-
-	/* Hard reset the PMIC unless memory contents must be maintained. */
-	if (need_warm_reset) {
-		qpnp_pon_system_pwr_off(PON_POWER_OFF_WARM_RESET);
-	} else {
-		qpnp_pon_system_pwr_off(PON_POWER_OFF_HARD_RESET);
-	}
+	/* Always use warm reset so IMEM restart_reason survives reboot
+	 * and pmi8950 does not turn HARD_RESET into SHUTDOWN (LPM on VBUS).
+	 */
+	qpnp_pon_system_pwr_off(PON_POWER_OFF_WARM_RESET);
 
 	if (cmd != NULL) {
 		if (!strncmp(cmd, "bootloader", 10)) {
@@ -284,9 +262,15 @@ static void msm_restart_prepare(const char *cmd)
 		} else if (!strncmp(cmd, "edl", 3)) {
 			enable_emergency_dload_mode();
 #endif
+		} else if (!strncmp(cmd, "download", 8)) {
+			__raw_writel(0x12345671, restart_reason);
+		} else if (!strncmp(cmd, "lpm", 3) || cmd[0] == '\0') {
+			__raw_writel(0x12345678, restart_reason);
 		} else {
 			__raw_writel(0x77665501, restart_reason);
 		}
+	} else {
+		__raw_writel(0x12345678, restart_reason);
 	}
 
 	flush_cache_all();

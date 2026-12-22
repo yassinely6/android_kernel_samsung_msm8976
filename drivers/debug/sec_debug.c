@@ -1691,7 +1691,7 @@ void sec_param_restart_reason(const char *cmd)
 	}
 #ifdef CONFIG_SEC_DEBUG
 	else {
-		param_restart_reason = 0x0; // Hack. Fix it later
+		param_restart_reason = 0x12345678; // Hack. Fix it later
 	}
 #endif
 	printk(KERN_NOTICE "%s : param_restart_reason = 0x%x\n",
