@@ -763,6 +763,7 @@ __nf_conntrack_alloc(struct net *net, u16 zone,
 	*(unsigned long *)(&ct->tuplehash[IP_CT_DIR_REPLY].hnnode.pprev) = hash;
 	/* Don't set timer yet: wait for confirmation */
 	setup_timer(&ct->timeout, death_by_timeout, (unsigned long)ct);
+	INIT_LIST_HEAD(&ct->sip_segment_list);
 	write_pnet(&ct->ct_net, net);
 #if defined(CONFIG_IP_NF_TARGET_NATTYPE_MODULE)
 	ct->nattype_entry = 0;
@@ -872,9 +873,6 @@ init_conntrack(struct net *net, struct nf_conn *tmpl,
 			     GFP_ATOMIC);
 
 	spin_lock_bh(&nf_conntrack_lock);
-
-	INIT_LIST_HEAD(&(ct->sip_segment_list));
-
 	exp = nf_ct_find_expectation(net, zone, tuple);
 	if (exp) {
 		pr_debug("conntrack: expectation arrives ct=%pK exp=%pK\n",
