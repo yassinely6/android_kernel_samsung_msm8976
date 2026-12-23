@@ -793,37 +793,14 @@ static int is_client_alive(struct ion_client *client)
 static int ion_debug_client_show(struct seq_file *s, void *unused)
 {
 	struct ion_client *client = s->private;
-	struct rb_node *n, *cnode;
-	bool found = false;
-
-	down_write(&ion_dev->lock);
-
-	if (!client || (client->dev != ion_dev)) {
-		up_write(&ion_dev->lock);
-		return -EINVAL;
-	}
-
-	cnode = rb_first(&ion_dev->clients);
-	for ( ; cnode; cnode = rb_next(cnode)) {
-		struct ion_client *c = rb_entry(cnode,
-				struct ion_client, node);
-		if (client == c) {
-			found = true;
-			break;
-		}
-	}
-
-	if (!found) {
-		up_write(&ion_dev->lock);
-		return -EINVAL;
-	}
+	struct rb_node *n;
 
 	seq_printf(s, "%16.16s: %16.16s : %16.16s : %12.12s\n",
 			"heap_name", "size_in_bytes", "handle refcount",
 			"buffer");
 
 	mutex_lock(&debugfs_mutex);
-	if (!is_client_alive(client)) {
+	if (!client || !is_client_alive(client)) {
 		seq_printf(s, "ion_client 0x%p dead, can't dump its buffers\n",
 			   client);
 		mutex_unlock(&debugfs_mutex);
@@ -845,7 +822,6 @@ static int ion_debug_client_show(struct seq_file *s, void *unused)
 	}
 	mutex_unlock(&client->lock);
 	mutex_unlock(&debugfs_mutex);
-	up_write(&ion_dev->lock);
 	return 0;
 }
 
