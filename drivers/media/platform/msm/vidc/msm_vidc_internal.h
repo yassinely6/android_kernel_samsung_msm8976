@@ -344,6 +344,9 @@ struct buffer_info {
 	enum v4l2_memory memory;
 	u32 v4l2_index;
 	bool pending_deletion;
+	int ref_fd;
+	u32 ref_buff_off;
+	bool has_ref_fd;
 	atomic_t ref_count;
 	bool dequeued;
 	bool inactive;

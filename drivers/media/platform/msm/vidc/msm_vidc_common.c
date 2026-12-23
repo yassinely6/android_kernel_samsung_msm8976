@@ -844,6 +844,7 @@ static void handle_event_change(enum command_response cmd, void *data)
 		struct v4l2_event buf_event = {0};
 		struct buffer_info *binfo = NULL, *temp = NULL;
 		u32 *ptr = NULL;
+		bool found = false;
 
 		dprintk(VIDC_DBG, "%s - inst: %pK buffer: 0x%pa extra: 0x%pa\n",
 				__func__, inst, &event_notify->packet_buffer,
@@ -884,18 +885,24 @@ static void handle_event_change(enum command_response cmd, void *data)
 		/* Fill event data to be sent to client*/
 		buf_event.type = V4L2_EVENT_RELEASE_BUFFER_REFERENCE;
 		ptr = (u32 *)buf_event.u.data;
-		ptr[0] = binfo->fd[0];
-		ptr[1] = binfo->buff_off[0];
-
-		dprintk(VIDC_DBG,
-				"RELEASE REFERENCE EVENT FROM F/W - fd = %d offset = %d\n",
-				ptr[0], ptr[1]);
 
 		/* Decrement buffer reference count*/
 		mutex_lock(&inst->registeredbufs.lock);
 		list_for_each_entry(temp, &inst->registeredbufs.list,
 				list) {
 			if (temp == binfo) {
+				found = true;
+				if (binfo->has_ref_fd) {
+					ptr[0] = binfo->ref_fd;
+					ptr[1] = binfo->ref_buff_off;
+					binfo->has_ref_fd = false;
+				} else {
+					ptr[0] = binfo->fd[0];
+					ptr[1] = binfo->buff_off[0];
+				}
+				dprintk(VIDC_DBG,
+					"RELEASE REFERENCE EVENT FROM F/W - fd = %d offset = %d\n",
+					ptr[0], ptr[1]);
 				buf_ref_put(inst, binfo);
 				break;
 			}
@@ -905,13 +912,15 @@ static void handle_event_change(enum command_response cmd, void *data)
 		 * Release buffer and remove from list
 		 * if reference goes to zero.
 		 */
-		if (unmap_and_deregister_buf(inst, binfo))
+		if (found && unmap_and_deregister_buf(inst, binfo))
 			dprintk(VIDC_ERR,
 					"%s: buffer unmap failed\n", __func__);
 		mutex_unlock(&inst->registeredbufs.lock);
-		/*send event to client*/
-		v4l2_event_queue_fh(&inst->event_handler, &buf_event);
-		wake_up(&inst->kernel_event_queue);
+		if (found) {
+			/*send event to client*/
+			v4l2_event_queue_fh(&inst->event_handler, &buf_event);
+			wake_up(&inst->kernel_event_queue);
+		}
 		return;
 	}
 	default:

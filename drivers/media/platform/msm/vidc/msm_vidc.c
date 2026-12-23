@@ -246,7 +246,6 @@ struct buffer_info *get_registered_buf(struct msm_vidc_inst *inst,
 	int fd = b->m.planes[idx].reserved[0];
 	u32 buff_off = b->m.planes[idx].reserved[1];
 	u32 size = b->m.planes[idx].length;
-	ion_phys_addr_t device_addr = b->m.planes[idx].m.userptr;
 
 	if (fd < 0 || !plane) {
 		dprintk(VIDC_ERR, "Invalid input\n");
@@ -258,21 +257,21 @@ struct buffer_info *get_registered_buf(struct msm_vidc_inst *inst,
 
 	*plane = 0;
 	list_for_each_entry(temp, &inst->registeredbufs.list, list) {
+		if (temp->inactive || temp->type != b->type)
+			continue;
 		for (i = 0; (i < temp->num_planes)
 			&& (i < VIDEO_MAX_PLANES); i++) {
 			bool ion_hndl_matches = temp->handle[i] ?
 						msm_smem_compare_buffers(inst->mem_client, fd,
 						temp->handle[i]->smem_priv) : false;
-			if (temp &&
-				((fd == temp->fd[i]) ||
-				(device_addr == temp->device_addr[i])) &&
+			if (ion_hndl_matches &&
 				(CONTAINS(temp->buff_off[i],
 				temp->size[i], buff_off)
 				|| CONTAINS(buff_off,
 				size, temp->buff_off[i])
 				|| OVERLAPS(buff_off, size,
 				temp->buff_off[i],
-				temp->size[i])) && ion_hndl_matches) {
+				temp->size[i]))) {
 					dprintk(VIDC_DBG,
 						"This memory region is already mapped\n");
 					ret = temp;
@@ -357,7 +356,7 @@ struct buffer_info *device_to_uvaddr(struct msm_vidc_list *buf_list,
 	mutex_unlock(&buf_list->lock);
 
 err_invalid_input:
-	return temp;
+	return found ? temp : NULL;
 }
 
 static inline void populate_buf_info(struct buffer_info *binfo,
@@ -461,6 +460,9 @@ static inline void save_v4l2_buffer(struct v4l2_buffer *b,
 			continue;
 		}
 		populate_buf_info(binfo, b, i);
+		if (binfo->handle[i])
+			binfo->device_addr[i] =
+				binfo->handle[i]->device_addr + binfo->buff_off[i];
 	}
 }
 
@@ -528,7 +530,16 @@ int map_and_register_buf(struct msm_vidc_inst *inst, struct v4l2_buffer *b)
 				&inst->registeredbufs.list, list) {
 				if (iterator == temp) {
 					rc = buf_ref_get(inst, temp);
-					save_v4l2_buffer(b, temp);
+					if (rc == 2) {
+						temp->ref_fd = temp->fd[0];
+						temp->ref_buff_off = temp->buff_off[0];
+						temp->has_ref_fd = true;
+						save_v4l2_buffer(b, temp);
+					} else if (rc == 1) {
+						temp->pending_deletion = false;
+						temp->dequeued = false;
+						save_v4l2_buffer(b, temp);
+					}
 					break;
 				}
 			}
@@ -548,6 +559,8 @@ int map_and_register_buf(struct msm_vidc_inst *inst, struct v4l2_buffer *b)
 			goto exit;
 		} else if (rc == 2) {
 			rc = -EEXIST;
+			goto exit;
+		} else if (rc < 0) {
 			goto exit;
 		}
 
