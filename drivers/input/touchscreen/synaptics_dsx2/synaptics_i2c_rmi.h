@@ -22,6 +22,8 @@
 
 #define SYNAPTICS_RMI4_DRIVER_VERSION "DS5 1.0"
 #include <linux/device.h>
+#include <linux/ktime.h>
+#include <linux/hrtimer.h>
 #include <linux/i2c/synaptics_rmi.h>
 #include <linux/cdev.h>
 
@@ -1423,6 +1425,19 @@ struct synaptics_rmi4_data {
 	bool staying_awake;
 	bool tsp_probe;
 	bool tsp_pwr_enabled;
+	bool dt2w_enabled;
+	bool dt2w_suspended;
+	bool dt2w_irq_disabled;
+	bool dt2w_irq_wake;
+	bool dt2w_finger_down;
+	bool dt2w_tap_invalid;
+	unsigned char dt2w_tap_count;
+	int dt2w_down_x;
+	int dt2w_down_y;
+	int dt2w_last_x;
+	int dt2w_last_y;
+	ktime_t dt2w_down_time;
+	ktime_t dt2w_last_tap_time;
 	unsigned char fingers_already_present;
 #ifdef USE_ACTIVE_REPORT_RATE
 	int tsp_change_report_rate;
