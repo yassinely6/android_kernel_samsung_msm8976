@@ -2468,7 +2468,7 @@ static void sec_bat_get_battery_info(
 #endif
 #endif
 
-#if !defined(CONFIG_SEC_FACTORY)
+#if !defined(CONFIG_SEC_FACTORY) && !defined(CONFIG_CHARGER_SM5703)
 	if (battery->capacity > 5 && battery->ignore_store_mode) {
 		battery->ignore_store_mode = false;
 		value.intval = battery->store_mode;
@@ -2879,7 +2879,9 @@ continue_monitor:
 			"%s: battery->stability_test(%d), battery->eng_not_full_status(%d)\n",
 			__func__, battery->stability_test, battery->eng_not_full_status);
 #endif
-	if (battery->store_mode && !poweroff_charging && (battery->cable_type != POWER_SUPPLY_TYPE_BATTERY)) {
+	if (battery->store_mode && !battery->slate_mode &&
+		!poweroff_charging &&
+		(battery->cable_type != POWER_SUPPLY_TYPE_BATTERY)) {
 
 		dev_info(battery->dev,
 			"%s: @battery->capacity = (%d), battery->status= (%d), battery->store_mode=(%d)\n",
@@ -2889,10 +2891,23 @@ continue_monitor:
 			sec_bat_set_charging_status(battery,
 					POWER_SUPPLY_STATUS_DISCHARGING);
 			sec_bat_set_charge(battery, false);
+			battery->store_mode_paused = true;
 		}
 		if ((battery->capacity <= STORE_MODE_CHARGING_MIN) && (battery->status == POWER_SUPPLY_STATUS_DISCHARGING)) {
 			sec_bat_set_charging_status(battery,
 					POWER_SUPPLY_STATUS_CHARGING);
+			sec_bat_set_charge(battery, true);
+			battery->store_mode_paused = false;
+		}
+	} else if (battery->store_mode_paused) {
+		battery->store_mode_paused = false;
+		if (!battery->slate_mode && !poweroff_charging &&
+			battery->cable_type != POWER_SUPPLY_TYPE_BATTERY &&
+			battery->cable_type != POWER_SUPPLY_TYPE_OTG &&
+			battery->health == POWER_SUPPLY_HEALTH_GOOD &&
+			battery->status == POWER_SUPPLY_STATUS_DISCHARGING) {
+			sec_bat_set_charging_status(battery,
+				POWER_SUPPLY_STATUS_CHARGING);
 			sec_bat_set_charge(battery, true);
 		}
 	}
@@ -3818,10 +3833,16 @@ ssize_t sec_bat_store_attrs(
 		break;
 	case STORE_MODE:
 		if (sscanf(buf, "%d\n", &x) == 1) {
-		        if (x)
-			        battery->store_mode = true;
+			bool prev_store_mode = battery->store_mode;
+
+			if (x) {
+				battery->store_mode = true;
+			} else {
+				battery->store_mode = false;
+				battery->ignore_store_mode = false;
+			}
 			ret = count;
-#if !defined(CONFIG_SEC_FACTORY)
+#if !defined(CONFIG_SEC_FACTORY) && !defined(CONFIG_CHARGER_SM5703)
 			if (battery->store_mode) {
 				if (battery->capacity <= 5) {
 					battery->ignore_store_mode = true;
@@ -3833,6 +3854,12 @@ ssize_t sec_bat_store_attrs(
 				}
 			}
 #endif
+			if (prev_store_mode != battery->store_mode ||
+				(!battery->store_mode && battery->store_mode_paused)) {
+				wake_lock(&battery->monitor_wake_lock);
+				mod_delayed_work_on(0, battery->monitor_wqueue,
+					&battery->monitor_work, 0);
+			}
 		}
 		break;
 	case UPDATE:
@@ -6025,6 +6052,7 @@ static int sec_battery_probe(struct platform_device *pdev)
 	battery->factory_mode = false;
 	battery->store_mode = false;
 	battery->ignore_store_mode = false;
+	battery->store_mode_paused = false;
 	battery->slate_mode = false;
 	slate_mode_state = battery->slate_mode;
 	battery->is_hc_usb = false;
@@ -6282,6 +6310,7 @@ static int sec_battery_probe(struct platform_device *pdev)
 #endif
 #if defined(CONFIG_STORE_MODE) && !defined(CONFIG_SEC_FACTORY)
 	battery->store_mode = true;
+#if !defined(CONFIG_CHARGER_SM5703)
 	value.intval = 0;
 	psy_do_property(battery->pdata->fuelgauge_name, get,
 		POWER_SUPPLY_PROP_CAPACITY, value);
@@ -6292,6 +6321,7 @@ static int sec_battery_probe(struct platform_device *pdev)
 		psy_do_property(battery->pdata->charger_name, set,
 				POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, value);
 	}
+#endif
 #endif
 	wake_lock(&battery->monitor_wake_lock);
 	queue_delayed_work(battery->monitor_wqueue, &battery->monitor_work, 0);
