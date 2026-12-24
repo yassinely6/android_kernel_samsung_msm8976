@@ -43,6 +43,8 @@ struct f_hidg {
 	unsigned short			report_desc_length;
 	char				*report_desc;
 	unsigned short			report_length;
+	unsigned char			protocol;
+	bool				enabled;
 
 	/* recv report */
 	struct list_head		completed_out_req;
@@ -267,11 +269,16 @@ static ssize_t f_hidg_read(struct file *file, char __user *buffer,
 
 static void f_hidg_req_complete(struct usb_ep *ep, struct usb_request *req)
 {
-	struct f_hidg *hidg = (struct f_hidg *)ep->driver_data;
+	struct f_hidg *hidg = (struct f_hidg *)req->context;
 
-	if (req->status != 0) {
-		ERROR(hidg->func.config->cdev,
-			"End Point Request ERROR: %d\n", req->status);
+	if (!hidg)
+		return;
+
+	if (req->status != 0 && req->status != -ESHUTDOWN &&
+	    req->status != -ECONNRESET) {
+		if (hidg->func.config && hidg->func.config->cdev)
+			ERROR(hidg->func.config->cdev,
+				"End Point Request ERROR: %d\n", req->status);
 	}
 
 	hidg->write_pending = 0;
@@ -289,7 +296,12 @@ static ssize_t f_hidg_write(struct file *file, const char __user *buffer,
 
 	mutex_lock(&hidg->lock);
 
-#define WRITE_COND (!hidg->write_pending)
+	if (!hidg->enabled) {
+		mutex_unlock(&hidg->lock);
+		return -ESHUTDOWN;
+	}
+
+#define WRITE_COND (!hidg->write_pending || !hidg->enabled)
 
 	/* write queue */
 	while (!WRITE_COND) {
@@ -302,6 +314,11 @@ static ssize_t f_hidg_write(struct file *file, const char __user *buffer,
 			return -ERESTARTSYS;
 
 		mutex_lock(&hidg->lock);
+	}
+
+	if (!hidg->enabled) {
+		mutex_unlock(&hidg->lock);
+		return -ESHUTDOWN;
 	}
 
 	count  = min_t(unsigned, count, hidg->report_length);
@@ -397,6 +414,11 @@ static void hidg_set_report_complete(struct usb_ep *ep, struct usb_request *req)
 	struct f_hidg_req_list *req_list;
 	unsigned long flags;
 
+	if (req->status != 0) {
+		free_ep_req(ep, req);
+		return;
+	}
+
 	req_list = kzalloc(sizeof(*req_list), GFP_ATOMIC);
 	if (!req_list)
 		return;
@@ -440,7 +462,10 @@ static int hidg_setup(struct usb_function *f,
 	case ((USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_INTERFACE) << 8
 		  | HID_REQ_GET_PROTOCOL):
 		VDBG(cdev, "get_protocol\n");
-		goto stall;
+		length = min_t(unsigned, length, 1);
+		if (length)
+			((u8 *)req->buf)[0] = hidg->protocol;
+		goto respond;
 		break;
 
 	case ((USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) << 8
@@ -452,19 +477,35 @@ static int hidg_setup(struct usb_function *f,
 	case ((USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) << 8
 		  | HID_REQ_SET_PROTOCOL):
 		VDBG(cdev, "set_protocol\n");
-		goto stall;
+		if (value > 1)
+			goto stall;
+		hidg->protocol = value;
+		length = 0;
+		goto respond;
+		break;
+
+	case ((USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) << 8
+		  | HID_REQ_SET_IDLE):
+		VDBG(cdev, "set_idle\n");
+		length = 0;
+		goto respond;
 		break;
 
 	case ((USB_DIR_IN | USB_TYPE_STANDARD | USB_RECIP_INTERFACE) << 8
 		  | USB_REQ_GET_DESCRIPTOR):
 		switch (value >> 8) {
-		case HID_DT_HID:
+		case HID_DT_HID: {
+			struct hid_descriptor desc = hidg_desc;
+
 			VDBG(cdev, "USB_REQ_GET_DESCRIPTOR: HID\n");
-			length = min_t(unsigned short, length,
-						   hidg_desc.bLength);
-			memcpy(req->buf, &hidg_desc, length);
+			desc.desc[0].bDescriptorType = HID_DT_REPORT;
+			desc.desc[0].wDescriptorLength =
+				cpu_to_le16(hidg->report_desc_length);
+			length = min_t(unsigned short, length, desc.bLength);
+			memcpy(req->buf, &desc, length);
 			goto respond;
 			break;
+		}
 		case HID_DT_REPORT:
 			VDBG(cdev, "USB_REQ_GET_DESCRIPTOR: REPORT\n");
 			length = min_t(unsigned short, length,
@@ -506,11 +547,17 @@ static void hidg_disable(struct usb_function *f)
 	struct f_hidg_req_list *list, *next;
 	unsigned long flags;
 
-	usb_ep_disable(hidg->in_ep);
-	hidg->in_ep->driver_data = NULL;
+	hidg->enabled = false;
 
-	usb_ep_disable(hidg->out_ep);
-	hidg->out_ep->driver_data = NULL;
+	if (hidg->in_ep && hidg->in_ep->driver_data == hidg) {
+		usb_ep_disable(hidg->in_ep);
+		hidg->in_ep->driver_data = NULL;
+	}
+
+	if (hidg->out_ep && hidg->out_ep->driver_data == hidg) {
+		usb_ep_disable(hidg->out_ep);
+		hidg->out_ep->driver_data = NULL;
+	}
 
 	spin_lock_irqsave(&hidg->spinlock, flags);
 	list_for_each_entry_safe(list, next, &hidg->completed_out_req, list) {
@@ -519,6 +566,9 @@ static void hidg_disable(struct usb_function *f)
 		kfree(list);
 	}
 	spin_unlock_irqrestore(&hidg->spinlock, flags);
+
+	hidg->write_pending = 0;
+	wake_up(&hidg->write_queue);
 }
 
 static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
@@ -528,6 +578,7 @@ static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 	int i, status = 0;
 
 	VDBG(cdev, "hidg_set_alt intf:%d alt:%d\n", intf, alt);
+	hidg->protocol = 1;
 
 	if (hidg->in_ep != NULL) {
 		/* restart endpoint */
@@ -591,6 +642,9 @@ static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 		}
 	}
 
+	if (!status)
+		hidg->enabled = true;
+
 fail:
 	return status;
 }
@@ -620,6 +674,11 @@ static int hidg_bind(struct usb_configuration *c, struct usb_function *f)
 
 	/* allocate instance-specific endpoints */
 	status = -ENODEV;
+	hidg_fs_in_ep_desc.bEndpointAddress = USB_DIR_IN;
+	hidg_fs_in_ep_desc.wMaxPacketSize = cpu_to_le16(hidg->report_length);
+	hidg_fs_out_ep_desc.bEndpointAddress = USB_DIR_OUT;
+	hidg_fs_out_ep_desc.wMaxPacketSize = cpu_to_le16(hidg->report_length);
+
 	ep = usb_ep_autoconfig(c->cdev->gadget, &hidg_fs_in_ep_desc);
 	if (!ep)
 		goto fail;
@@ -699,11 +758,12 @@ static void hidg_unbind(struct usb_configuration *c, struct usb_function *f)
 	device_destroy(hidg_class, MKDEV(major, hidg->minor));
 	cdev_del(&hidg->cdev);
 
-	/* disable/free request and end point */
-	usb_ep_disable(hidg->in_ep);
-	usb_ep_dequeue(hidg->in_ep, hidg->req);
-	kfree(hidg->req->buf);
-	usb_ep_free_request(hidg->in_ep, hidg->req);
+	/* disable both endpoints, drain OUT queue, and free IN request */
+	hidg_disable(f);
+	if (hidg->req) {
+		kfree(hidg->req->buf);
+		usb_ep_free_request(hidg->in_ep, hidg->req);
+	}
 
 	usb_free_all_descriptors(f);
 
@@ -761,6 +821,7 @@ int hidg_bind_config(struct usb_configuration *c,
 		fdesc = &hid_data;
 
 	hidg->minor = index;
+	hidg->protocol = 1;
 	hidg->bInterfaceSubClass = fdesc->subclass;
 	hidg->bInterfaceProtocol = fdesc->protocol;
 	hidg->report_length = fdesc->report_length;
@@ -785,8 +846,10 @@ int hidg_bind_config(struct usb_configuration *c,
 	hidg->qlen	   = 4;
 
 	status = usb_add_function(c, &hidg->func);
-	if (status)
+	if (status) {
+		kfree(hidg->report_desc);
 		kfree(hidg);
+	}
 
 	return status;
 }

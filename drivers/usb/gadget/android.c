@@ -1459,10 +1459,122 @@ static void hid_function_cleanup(struct android_usb_function *f)
 	ghid_cleanup();
 }
 
+static struct hidg_func_descriptor hid_keyboard_data = {
+	.subclass		= 1, /* Boot Interface Subclass */
+	.protocol		= 1, /* Keyboard */
+	.report_length		= 8,
+	.report_desc_length	= 63,
+	.report_desc		= {
+		0x05, 0x01, /* USAGE_PAGE (Generic Desktop)          */
+		0x09, 0x06, /* USAGE (Keyboard)                      */
+		0xa1, 0x01, /* COLLECTION (Application)              */
+		0x05, 0x07, /*   USAGE_PAGE (Keyboard)               */
+		0x19, 0xe0, /*   USAGE_MINIMUM (Keyboard LeftControl)*/
+		0x29, 0xe7, /*   USAGE_MAXIMUM (Keyboard Right GUI)  */
+		0x15, 0x00, /*   LOGICAL_MINIMUM (0)                 */
+		0x25, 0x01, /*   LOGICAL_MAXIMUM (1)                 */
+		0x75, 0x01, /*   REPORT_SIZE (1)                     */
+		0x95, 0x08, /*   REPORT_COUNT (8)                    */
+		0x81, 0x02, /*   INPUT (Data,Var,Abs)                */
+		0x95, 0x01, /*   REPORT_COUNT (1)                    */
+		0x75, 0x08, /*   REPORT_SIZE (8)                     */
+		0x81, 0x03, /*   INPUT (Cnst,Var,Abs)                */
+		0x95, 0x05, /*   REPORT_COUNT (5)                    */
+		0x75, 0x01, /*   REPORT_SIZE (1)                     */
+		0x05, 0x08, /*   USAGE_PAGE (LEDs)                   */
+		0x19, 0x01, /*   USAGE_MINIMUM (Num Lock)            */
+		0x29, 0x05, /*   USAGE_MAXIMUM (Kana)                */
+		0x91, 0x02, /*   OUTPUT (Data,Var,Abs)               */
+		0x95, 0x01, /*   REPORT_COUNT (1)                    */
+		0x75, 0x03, /*   REPORT_SIZE (3)                     */
+		0x91, 0x03, /*   OUTPUT (Cnst,Var,Abs)               */
+		0x95, 0x06, /*   REPORT_COUNT (6)                    */
+		0x75, 0x08, /*   REPORT_SIZE (8)                     */
+		0x15, 0x00, /*   LOGICAL_MINIMUM (0)                 */
+		0x25, 0x65, /*   LOGICAL_MAXIMUM (101)               */
+		0x05, 0x07, /*   USAGE_PAGE (Keyboard)               */
+		0x19, 0x00, /*   USAGE_MINIMUM (Reserved)            */
+		0x29, 0x65, /*   USAGE_MAXIMUM (Keyboard Application)*/
+		0x81, 0x00, /*   INPUT (Data,Ary,Abs)                */
+		0xc0        /* END_COLLECTION                        */
+	}
+};
+
+static struct hidg_func_descriptor hid_mouse_data = {
+	.subclass		= 1, /* Boot Interface Subclass */
+	.protocol		= 2, /* Mouse */
+	.report_length		= 4,
+	.report_desc_length	= 52,
+	.report_desc		= {
+		0x05, 0x01, /* USAGE_PAGE (Generic Desktop)          */
+		0x09, 0x02, /* USAGE (Mouse)                         */
+		0xa1, 0x01, /* COLLECTION (Application)              */
+		0x09, 0x01, /*   USAGE (Pointer)                     */
+		0xa1, 0x00, /*   COLLECTION (Physical)               */
+		0x05, 0x09, /*     USAGE_PAGE (Button)               */
+		0x19, 0x01, /*     USAGE_MINIMUM (Button 1)          */
+		0x29, 0x03, /*     USAGE_MAXIMUM (Button 3)          */
+		0x15, 0x00, /*     LOGICAL_MINIMUM (0)               */
+		0x25, 0x01, /*     LOGICAL_MAXIMUM (1)               */
+		0x95, 0x03, /*     REPORT_COUNT (3)                  */
+		0x75, 0x01, /*     REPORT_SIZE (1)                   */
+		0x81, 0x02, /*     INPUT (Data,Var,Abs)              */
+		0x95, 0x01, /*     REPORT_COUNT (1)                  */
+		0x75, 0x05, /*     REPORT_SIZE (5)                   */
+		0x81, 0x03, /*     INPUT (Cnst,Var,Abs)              */
+		0x05, 0x01, /*     USAGE_PAGE (Generic Desktop)      */
+		0x09, 0x30, /*     USAGE (X)                         */
+		0x09, 0x31, /*     USAGE (Y)                         */
+		0x09, 0x38, /*     USAGE (Wheel)                     */
+		0x15, 0x81, /*     LOGICAL_MINIMUM (-127)            */
+		0x25, 0x7f, /*     LOGICAL_MAXIMUM (127)             */
+		0x75, 0x08, /*     REPORT_SIZE (8)                   */
+		0x95, 0x03, /*     REPORT_COUNT (3)                  */
+		0x81, 0x06, /*     INPUT (Data,Var,Rel)              */
+		0xc0,       /*   END_COLLECTION                      */
+		0xc0        /* END_COLLECTION                        */
+	}
+};
+
+static bool hid_auto_bind = true;
+
+static ssize_t hid_auto_bind_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	return snprintf(buf, PAGE_SIZE, "%d\n", hid_auto_bind ? 1 : 0);
+}
+
+static ssize_t hid_auto_bind_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t size)
+{
+	bool val;
+
+	if (strtobool(buf, &val) < 0)
+		return -EINVAL;
+
+	hid_auto_bind = val;
+	return size;
+}
+
+static DEVICE_ATTR(auto_bind, S_IRUGO | S_IWUSR,
+		   hid_auto_bind_show, hid_auto_bind_store);
+
+static struct device_attribute *hid_function_attributes[] = {
+	&dev_attr_auto_bind,
+	NULL
+};
+
 static int hid_function_bind_config(struct android_usb_function *f,
 					struct usb_configuration *c)
 {
-	return hidg_bind_config(c, NULL, 0);
+	int ret;
+
+	ret = hidg_bind_config(c, &hid_keyboard_data, 0);
+	if (ret)
+		return ret;
+
+	return hidg_bind_config(c, &hid_mouse_data, 1);
 }
 
 static struct android_usb_function hid_function = {
@@ -1470,6 +1582,7 @@ static struct android_usb_function hid_function = {
 	.init		= hid_function_init,
 	.cleanup	= hid_function_cleanup,
 	.bind_config	= hid_function_bind_config,
+	.attributes	= hid_function_attributes,
 };
 
 /* DIAG */
@@ -3227,8 +3340,11 @@ android_bind_enabled_functions(struct android_dev *dev,
 	struct usb_gadget *gadget = dev->cdev->gadget;
 #endif
 	int ret;
+	bool hid_bound = false;
 
 	list_for_each_entry(f_holder, &conf->enabled_functions, enabled_list) {
+		if (f_holder->f == &hid_function)
+			hid_bound = true;
 		ret = f_holder->f->bind_config(f_holder->f, c);
 		if (ret) {
 			pr_err("%s: %s failed\n", __func__, f_holder->f->name);
@@ -3253,6 +3369,16 @@ android_bind_enabled_functions(struct android_dev *dev,
 		check_streaming_func(gadget, pdata, f_holder->f->name);
 #endif
 	}
+
+	if (hid_auto_bind && !hid_bound &&
+	    conf == list_first_entry(&dev->configs,
+				     struct android_configuration, list_item)) {
+		ret = hid_function_bind_config(&hid_function, c);
+		if (ret)
+			pr_warn("%s: auto-bind hid failed (%d), continuing\n",
+				__func__, ret);
+	}
+
 	return 0;
 }
 
