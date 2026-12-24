@@ -3024,17 +3024,28 @@ static void sec_bat_cable_work(struct work_struct *work)
 
 		if (sec_bat_set_charge(battery, false))
 			goto end_of_cable_work;
-	} else if (battery->slate_mode == true) {
+	} else if (battery->slate_mode == true &&
+		battery->cable_type != POWER_SUPPLY_TYPE_OTG &&
+		battery->cable_type != POWER_SUPPLY_TYPE_POWER_SHARING) {
+		battery->charging_mode = SEC_BATTERY_CHARGING_NONE;
+		battery->is_recharging = false;
+		battery->charging_start_time = 0;
+		battery->charging_passed_time = 0;
+		battery->charging_next_time = 0;
+		battery->charging_fullcharged_time = 0;
+		battery->full_check_cnt = 0;
+		battery->charging_block = true;
 		sec_bat_set_charging_status(battery,
 				POWER_SUPPLY_STATUS_DISCHARGING);
 		battery->cable_type = POWER_SUPPLY_TYPE_BATTERY;
 
-		val.intval = 0;
+		val.intval = current_cable_type;
 		psy_do_property(battery->pdata->charger_name, set,
-			POWER_SUPPLY_PROP_CURRENT_NOW, val);
+			POWER_SUPPLY_PROP_ONLINE, val);
 
 		dev_info(battery->dev,
-			"%s:slate mode on\n",__func__);
+			"%s:slate mode on (bypass, cable=%d)\n",
+			__func__, current_cable_type);
 	} else {
 #if defined(CONFIG_EN_OOPS)
 		val.intval = battery->cable_type;
@@ -4329,6 +4340,15 @@ static int sec_bat_get_property(struct power_supply *psy,
 		if ((battery->health == POWER_SUPPLY_HEALTH_OVERVOLTAGE) ||
 			(battery->health == POWER_SUPPLY_HEALTH_UNDERVOLTAGE)) {
 				val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		} else if (battery->slate_mode &&
+			battery->cable_type == POWER_SUPPLY_TYPE_BATTERY &&
+			battery->wire_status != POWER_SUPPLY_TYPE_BATTERY &&
+			battery->wire_status != POWER_SUPPLY_TYPE_OTG &&
+			battery->wire_status != POWER_SUPPLY_TYPE_POWER_SHARING &&
+			!((battery->pdata->cable_check_type &
+				SEC_BATTERY_CABLE_CHECK_NOINCOMPATIBLECHARGE) &&
+				battery->wire_status == POWER_SUPPLY_TYPE_UNKNOWN)) {
+			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		} else {
 			if ((battery->pdata->cable_check_type &
 					SEC_BATTERY_CABLE_CHECK_NOUSBCHARGE) &&
@@ -4491,8 +4511,6 @@ static int sec_usb_get_property(struct power_supply *psy,
 		break;
 	}
 
-	if (battery->slate_mode)
-		val->intval = 0;
 	return 0;
 }
 
@@ -4513,7 +4531,7 @@ static int sec_ac_get_property(struct power_supply *psy,
 	}
 
 	/* Set enable=1 only if the AC charger is connected */
-	switch (battery->cable_type) {
+	switch (battery->slate_mode ? battery->wire_status : battery->cable_type) {
 	case POWER_SUPPLY_TYPE_MAINS:
 	case POWER_SUPPLY_TYPE_MISC:
 	case POWER_SUPPLY_TYPE_CARDOCK:

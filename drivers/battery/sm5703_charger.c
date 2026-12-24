@@ -1061,16 +1061,26 @@ static int sec_chg_set_property(struct power_supply *psy,
 					sm5703_charger_otg_control(charger, false);
 				}
 
-				/* Enable charger */
-				sm5703_configure_charger(charger);
+				if (sec_bat_get_slate_mode() == ENABLE) {
+					if (charger->current_max <= 0)
+						charger->current_max = charger->pdata->charging_current_table
+								[charger->cable_type].input_current_limit;
+					sm5703_set_input_current_limit(charger, charger->current_max);
+				} else {
+					/* Enable charger */
+					sm5703_configure_charger(charger);
+				}
 			}
 
 			if (sec_bat_get_slate_mode() == ENABLE) {
-				sm5703_enable_charger_switch(charger, false);
-				sm5703_assign_bits(charger->sm5703->i2c_client,
-					SM5703_CNTL, SM5703_OPERATION_MODE_MASK,
-					SM5703_OPERATION_MODE_SUSPEND);
-				pr_info("%s: SM5703 OPERATION MODE SUSPEND\n",__func__);
+				if (charger->cable_type != POWER_SUPPLY_TYPE_OTG &&
+					charger->cable_type != POWER_SUPPLY_TYPE_POWER_SHARING) {
+					sm5703_enable_charger_switch(charger, false);
+					sm5703_assign_bits(charger->sm5703->i2c_client,
+						SM5703_CNTL, SM5703_OPERATION_MODE_MASK,
+						SM5703_OPERATION_MODE_CHARGING_OFF);
+					pr_info("%s: SM5703 OPERATION MODE CHARGING_OFF (bypass)\n", __func__);
+				}
 			} else {
 				sm5703_enable_charger_switch(charger, charger->is_charging);
 			}
@@ -1102,17 +1112,20 @@ static int sec_chg_set_property(struct power_supply *psy,
 			}
 			break;
 		case POWER_SUPPLY_PROP_CURRENT_NOW:
-			/* set charging current */
-			if (charger->is_charging) {
-				sm5703_configure_charger(charger);
-			}
 			if (sec_bat_get_slate_mode() == ENABLE) {
-				sm5703_enable_charger_switch(charger, false);
-				sm5703_assign_bits(charger->sm5703->i2c_client,
-					SM5703_CNTL, SM5703_OPERATION_MODE_MASK,
-					SM5703_OPERATION_MODE_SUSPEND);
-				pr_info("%s: SM5703 OPERATION MODE SUSPEND\n",__func__);
+				if (charger->cable_type != POWER_SUPPLY_TYPE_OTG &&
+					charger->cable_type != POWER_SUPPLY_TYPE_POWER_SHARING) {
+					sm5703_enable_charger_switch(charger, false);
+					sm5703_assign_bits(charger->sm5703->i2c_client,
+						SM5703_CNTL, SM5703_OPERATION_MODE_MASK,
+						SM5703_OPERATION_MODE_CHARGING_OFF);
+					pr_info("%s: SM5703 OPERATION MODE CHARGING_OFF (bypass)\n", __func__);
+				}
 			} else {
+				/* set charging current */
+				if (charger->is_charging) {
+					sm5703_configure_charger(charger);
+				}
 				sm5703_enable_charger_switch(charger, charger->is_charging);
 			}
 			break;
