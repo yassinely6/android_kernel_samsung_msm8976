@@ -19,7 +19,7 @@
 #include "msm_eeprom.h"
 
 #undef CDBG
-#define CDBG(fmt, args...) pr_err(fmt, ##args)
+#define CDBG(fmt, args...) pr_debug(fmt, ##args)
 
 #define MAX_READ_SIZE 3824
 #define EEPROM_QUP_I2C
@@ -38,8 +38,10 @@ extern uint8_t rear_module_id[FROM_MODULE_ID_SIZE + 1];
 void *msm_get_eeprom_data_base(int id, uint32_t *size)
 {
 	struct msm_eeprom_ctrl_t *e_ctrl = NULL;
+	if (id < 0 || id >= MAX_CAMERAS || !size)
+		return NULL;
 	e_ctrl = g_ectrl[id];
-	if (!e_ctrl || !size)
+	if (!e_ctrl)
 		return NULL;
 
 	*size = e_ctrl->cal_data.num_data;
@@ -337,7 +339,7 @@ static int msm_eeprom_parse_memory_map(struct device_node *of,
 		rc = of_property_read_u32_array(of, property,
 			(uint32_t *) &map[i].pageen, count);
 		if (rc < 0)
-			pr_err("%s: pageen not needed\n", __func__);
+			CDBG("%s: pageen not needed\n", __func__);
 
 		snprintf(property, PROPERTY_MAXSIZE, "qcom,saddr%d", i);
 		rc = of_property_read_u32_array(of, property,

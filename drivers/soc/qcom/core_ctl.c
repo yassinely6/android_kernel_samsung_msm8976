@@ -323,7 +323,7 @@ static ssize_t store_not_preferred(struct cpu_data *state,
 {
 	struct cpu_data *c;
 	unsigned int i, first_cpu;
-	unsigned int val[MAX_CPUS_PER_GROUP];
+	unsigned int val[MAX_CPUS_PER_GROUP] = {0};
 	int ret;
 
 	ret = sscanf(buf, "%u %u %u %u\n", &val[0], &val[1], &val[2], &val[3]);
@@ -334,7 +334,7 @@ static ssize_t store_not_preferred(struct cpu_data *state,
 
 	for (i = 0; i < state->num_cpus; i++) {
 		c = &per_cpu(cpu_state, first_cpu);
-		c->not_preferred = val[i];
+		c->not_preferred = (ret == 1) ? val[0] : val[i];
 		first_cpu++;
 	}
 
@@ -697,6 +697,32 @@ static void update_lru(struct cpu_data *f)
 	spin_unlock_irqrestore(&pending_lru_lock, flags);
 }
 
+static void __ref offline_cpus(struct cpu_data *f, unsigned int target,
+			       bool force)
+{
+	struct cpu_data *c, *tmp;
+	int pass;
+
+	for (pass = 0; pass < 2; pass++) {
+		bool want_not_preferred = (pass == 0);
+
+		list_for_each_entry_safe(c, tmp, &f->lru, sib) {
+			if (!c->online || c->not_preferred != want_not_preferred)
+				continue;
+
+			if (f->online_cpus <= target)
+				return;
+
+			if (!force && c->is_busy)
+				continue;
+
+			pr_debug("Trying to Offline CPU%u\n", c->cpu);
+			if (cpu_down(c->cpu))
+				pr_debug("Unable to Offline CPU%u\n", c->cpu);
+		}
+	}
+}
+
 static void __ref do_hotplug(struct cpu_data *f)
 {
 	unsigned int need;
@@ -707,21 +733,7 @@ static void __ref do_hotplug(struct cpu_data *f)
 
 	mutex_lock(&lru_lock);
 	if (f->online_cpus > need) {
-		list_for_each_entry_safe(c, tmp, &f->lru, sib) {
-			if (!c->online)
-				continue;
-
-			if (f->online_cpus == need)
-				break;
-
-			/* Don't offline busy CPUs. */
-			if (c->is_busy)
-				continue;
-
-			pr_debug("Trying to Offline CPU%u\n", c->cpu);
-			if (cpu_down(c->cpu))
-				pr_debug("Unable to Offline CPU%u\n", c->cpu);
-		}
+		offline_cpus(f, need, false);
 
 		/*
 		 * If the number of online CPUs is within the limits, then
@@ -730,17 +742,7 @@ static void __ref do_hotplug(struct cpu_data *f)
 		if (f->online_cpus <= f->max_cpus)
 			goto done;
 
-		list_for_each_entry_safe(c, tmp, &f->lru, sib) {
-			if (!c->online)
-				continue;
-
-			if (f->online_cpus <= f->max_cpus)
-				break;
-
-			pr_debug("Trying to Offline CPU%u\n", c->cpu);
-			if (cpu_down(c->cpu))
-				pr_debug("Unable to Offline CPU%u\n", c->cpu);
-		}
+		offline_cpus(f, f->max_cpus, true);
 	} else if (f->online_cpus < need) {
 		list_for_each_entry_safe(c, tmp, &f->lru, sib) {
 			if (c->online || c->rejected || c->not_preferred)

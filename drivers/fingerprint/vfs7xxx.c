@@ -49,6 +49,7 @@
 #include <linux/irq.h>
 
 #include <asm-generic/siginfo.h>
+#include <linux/pid.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/jiffies.h>
@@ -124,7 +125,7 @@ struct vfsspi_device_data {
 	size_t stream_buffer_size;
 	unsigned int drdy_pin;
 	unsigned int sleep_pin;
-	struct task_struct *t;
+	struct pid *sig_pid;
 	int user_pid;
 	int signal_id;
 	unsigned int current_spi_speed;
@@ -196,22 +197,56 @@ extern void fingerprint_unregister(struct device *dev,
 	struct device_attribute *attributes[]);
 #endif
 
+static void vfsspi_clear_drdy_signal(struct vfsspi_device_data *vfsspi_device)
+{
+	struct pid *old_pid;
+	unsigned long flags;
+
+	spin_lock_irqsave(&vfsspi_device->irq_lock, flags);
+	old_pid = vfsspi_device->sig_pid;
+	vfsspi_device->sig_pid = NULL;
+	vfsspi_device->user_pid = 0;
+	vfsspi_device->signal_id = 0;
+	spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
+
+	if (old_pid)
+		put_pid(old_pid);
+}
+
 static int vfsspi_send_drdy_signal(struct vfsspi_device_data *vfsspi_device)
 {
+	struct pid *pid;
+	struct task_struct *t;
+	int sig_id;
+	unsigned long flags;
 	int ret = 0;
 
 	pr_debug("%s\n", __func__);
 
-	if (vfsspi_device->t) {
+	spin_lock_irqsave(&vfsspi_device->irq_lock, flags);
+	pid = get_pid(vfsspi_device->sig_pid);
+	sig_id = vfsspi_device->signal_id;
+	spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
+
+	if (!pid) {
+		pr_debug("%s signal pid is not registered\n", __func__);
+		return -ESRCH;
+	}
+
+	rcu_read_lock();
+	t = pid_task(pid, PIDTYPE_PID);
+	if (t) {
 		/* notify DRDY signal to user process */
-		ret = send_sig_info(vfsspi_device->signal_id,
-				    (struct siginfo *)1, vfsspi_device->t);
+		ret = send_sig_info(sig_id, (struct siginfo *)1, t);
 		if (ret < 0)
-			pr_err("%s Error sending signal\n", __func__);
+			pr_err("%s Error sending signal (%d)\n", __func__, ret);
+	} else {
+		pr_debug("%s target task no longer exists\n", __func__);
+		ret = -ESRCH;
+	}
+	rcu_read_unlock();
 
-	} else
-		pr_err("%s task_struct is not received yet\n", __func__);
-
+	put_pid(pid);
 	return ret;
 }
 
@@ -556,67 +591,79 @@ static int vfsspi_register_drdy_signal(struct vfsspi_device_data *vfsspi_device,
 				       unsigned long arg)
 {
 	struct vfsspi_ioctl_register_signal usr_signal;
-	if (copy_from_user(&usr_signal, (void *)arg, sizeof(usr_signal)) != 0) {
+	struct pid *new_pid, *old_pid;
+	unsigned long flags;
+
+	if (copy_from_user(&usr_signal, (void __user *)arg, sizeof(usr_signal)) != 0) {
 		pr_err("%s Failed copy from user.\n", __func__);
 		return -EFAULT;
-	} else {
-		vfsspi_device->user_pid = usr_signal.user_pid;
-		vfsspi_device->signal_id = usr_signal.signal_id;
-		rcu_read_lock();
-		/* find the task_struct associated with userpid */
-		vfsspi_device->t = pid_task(find_pid_ns(vfsspi_device->user_pid, &init_pid_ns),
-			     PIDTYPE_PID);
-		if (vfsspi_device->t == NULL) {
-			pr_debug("%s No such pid\n", __func__);
-			rcu_read_unlock();
-			return -ENODEV;
-		}
-		rcu_read_unlock();
-		pr_info("%s Searching task with PID=%08x, t = %p\n",
-			__func__, vfsspi_device->user_pid, vfsspi_device->t);
 	}
+
+	new_pid = find_get_pid(usr_signal.user_pid);
+	if (!new_pid) {
+		pr_debug("%s No such pid %d\n", __func__, usr_signal.user_pid);
+		return -ENODEV;
+	}
+
+	spin_lock_irqsave(&vfsspi_device->irq_lock, flags);
+	old_pid = vfsspi_device->sig_pid;
+	vfsspi_device->sig_pid = new_pid;
+	vfsspi_device->user_pid = usr_signal.user_pid;
+	vfsspi_device->signal_id = usr_signal.signal_id;
+	spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
+
+	if (old_pid)
+		put_pid(old_pid);
+
+	pr_debug("%s Registered signal %d for PID=%08x\n",
+		 __func__, usr_signal.signal_id, usr_signal.user_pid);
 	return 0;
 }
 
 static int vfsspi_enableIrq(struct vfsspi_device_data *vfsspi_device)
 {
-	pr_info("%s\n", __func__);
-	spin_lock_irq(&vfsspi_device->irq_lock);
+	unsigned long flags;
+
+	pr_debug("%s\n", __func__);
+	spin_lock_irqsave(&vfsspi_device->irq_lock, flags);
 	if (atomic_read(&vfsspi_device->irq_enabled)
 		== DRDY_IRQ_ENABLE) {
-		spin_unlock_irq(&vfsspi_device->irq_lock);
-		pr_err("%s DRDY irq already enabled\n", __func__);
-		return -EINVAL;
+		spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
+		pr_debug("%s DRDY irq already enabled\n", __func__);
+		return 0;
 	}
 	vfsspi_pin_control(vfsspi_device, true);
-	enable_irq(gpio_irq);
 	atomic_set(&vfsspi_device->irq_enabled, DRDY_IRQ_ENABLE);
 	cnt_irq++;
-	spin_unlock_irq(&vfsspi_device->irq_lock);
+	enable_irq(gpio_irq);
+	spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
 	return 0;
 }
 
 static int vfsspi_disableIrq(struct vfsspi_device_data *vfsspi_device)
 {
-	pr_info("%s\n", __func__);
-	spin_lock_irq(&vfsspi_device->irq_lock);
+	unsigned long flags;
+
+	pr_debug("%s\n", __func__);
+	spin_lock_irqsave(&vfsspi_device->irq_lock, flags);
 	if (atomic_read(&vfsspi_device->irq_enabled)
 		== DRDY_IRQ_DISABLE) {
-		spin_unlock_irq(&vfsspi_device->irq_lock);
-		pr_err("%s DRDY irq already disabled\n", __func__);
-		return -EINVAL;
+		spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
+		pr_debug("%s DRDY irq already disabled\n", __func__);
+		return 0;
 	}
 	disable_irq_nosync(gpio_irq);
 	atomic_set(&vfsspi_device->irq_enabled, DRDY_IRQ_DISABLE);
 	vfsspi_pin_control(vfsspi_device, false);
 	cnt_irq--;
-	spin_unlock_irq(&vfsspi_device->irq_lock);
+	spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
 	return 0;
 }
 
 static irqreturn_t vfsspi_irq(int irq, void *context)
 {
 	struct vfsspi_device_data *vfsspi_device = context;
+	unsigned long flags;
 
 	/* Linux kernel is designed so that when you disable
 	an edge-triggered interrupt, and the edge happens while
@@ -626,19 +673,18 @@ static irqreturn_t vfsspi_irq(int irq, void *context)
 	if the interrupt handler has been called actually by DRDY
 	interrupt and it's not a previous interrupt re-play */
 	if (gpio_get_value(vfsspi_device->drdy_pin) == DRDY_ACTIVE_STATUS) {
-		spin_lock(&vfsspi_device->irq_lock);
+		spin_lock_irqsave(&vfsspi_device->irq_lock, flags);
 		if (atomic_read(&vfsspi_device->irq_enabled) == DRDY_IRQ_ENABLE) {
 			disable_irq_nosync(gpio_irq);
 			atomic_set(&vfsspi_device->irq_enabled, DRDY_IRQ_DISABLE);
 			vfsspi_pin_control(vfsspi_device, false);
 			cnt_irq--;
-			spin_unlock(&vfsspi_device->irq_lock);
+			spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
 			vfsspi_send_drdy_signal(vfsspi_device);
-			pr_info("%s disableIrq\n", __func__);
-		}
-		else {
-			spin_unlock(&vfsspi_device->irq_lock);
-			pr_info("%s irq already diabled\n", __func__);
+			pr_debug("%s disableIrq\n", __func__);
+		} else {
+			spin_unlock_irqrestore(&vfsspi_device->irq_lock, flags);
+			pr_debug("%s irq already disabled\n", __func__);
 		}
 	}
 	return IRQ_HANDLED;
@@ -934,7 +980,7 @@ static int vfsspi_open(struct inode *inode, struct file *filp)
 				__func__);
 			goto vfsspi_open_out;
 		}
-		vfsspi_device->user_pid = 0;
+		vfsspi_clear_drdy_signal(vfsspi_device);
 		if (vfsspi_device->buffer != NULL) {
 			pr_err("%s vfsspi_open: buffer != NULL\n", __func__);
 			goto vfsspi_open_out;
@@ -978,6 +1024,12 @@ static int vfsspi_release(struct inode *inode, struct file *filp)
 	mutex_lock(&device_list_mutex);
 	vfsspi_device = filp->private_data;
 	filp->private_data = NULL;
+	if (vfsspi_device == NULL) {
+		mutex_unlock(&device_list_mutex);
+		return status;
+	}
+	vfsspi_disableIrq(vfsspi_device);
+	vfsspi_clear_drdy_signal(vfsspi_device);
 	vfsspi_device->is_opened = 0;
 	if (vfsspi_device->buffer != NULL) {
 		kfree(vfsspi_device->buffer);
@@ -1728,6 +1780,7 @@ static int vfsspi_remove(struct spi_device *spi)
 		mutex_lock(&device_list_mutex);
 
 		vfsspi_platformUninit(vfsspi_device);
+		vfsspi_clear_drdy_signal(vfsspi_device);
 
 #ifdef CONFIG_SENSORS_FINGERPRINT_SYSFS
 		fingerprint_unregister(vfsspi_device->fp_device, fp_attrs);
