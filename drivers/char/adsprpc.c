@@ -2003,6 +2003,8 @@ static int fastrpc_device_open(struct inode *inode, struct file *filp)
 
 	context_list_ctor(&fl->clst);
 	spin_lock_init(&fl->hlock);
+	mutex_init(&fl->internal_map_mutex);
+	mutex_init(&fl->map_mutex);
 	INIT_HLIST_HEAD(&fl->maps);
 	INIT_HLIST_HEAD(&fl->cached_bufs);
 	INIT_HLIST_HEAD(&fl->remote_bufs);
@@ -2041,8 +2043,6 @@ static int fastrpc_device_open(struct inode *inode, struct file *filp)
 						me->channel[cid].ssrcount;
 		}
 	}
-	mutex_init(&fl->internal_map_mutex);
-	mutex_init(&fl->map_mutex);
 	spin_lock(&me->hlock);
 	hlist_add_head(&fl->hn, &me->drivers);
 	spin_unlock(&me->hlock);
