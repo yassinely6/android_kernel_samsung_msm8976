@@ -232,13 +232,18 @@ static ssize_t restart_level_store(struct device *dev,
 	struct subsys_device *subsys = to_subsys(dev);
 	int i;
 	const char *p;
+	size_t len = count;
 
 	p = memchr(buf, '\n', count);
 	if (p)
-		count = p - buf;
+		len = p - buf;
+
+	if (!len)
+		return -EINVAL;
 
 	for (i = 0; i < ARRAY_SIZE(restart_levels); i++)
-		if (!strncasecmp(buf, restart_levels[i], count)) {
+		if (len == strlen(restart_levels[i]) &&
+		    !strncasecmp(buf, restart_levels[i], len)) {
 			subsys->restart_level = i;
 			return count;
 		}

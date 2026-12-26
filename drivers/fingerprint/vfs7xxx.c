@@ -1335,8 +1335,7 @@ static void vfsspi_work_func_debug(struct work_struct *work)
 
 static void vfsspi_enable_debug_timer(void)
 {
-	mod_timer(&g_data->dbg_timer,
-		round_jiffies_up(jiffies + FPSENSOR_DEBUG_TIMER_SEC));
+	/* Disabled periodic debug polling to avoid idle wakeups */
 }
 
 static void vfsspi_disable_debug_timer(void)

@@ -9,7 +9,6 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
-#define DEBUG
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio.h>
@@ -426,7 +425,7 @@ static void msm8952_rt5659_set_mclk(struct snd_soc_card *card, int enable)
 	struct msm8916_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
 	int ret;
 
-	dev_info(card->dev, "%s enable %d\n", __func__, enable);
+	dev_dbg(card->dev, "%s enable %d\n", __func__, enable);
 	if (enable) {
 		ret = clk_set_rate(pdata->rt5659_ext_clk, 
 			(unsigned long)pdata->mclk_freq);
