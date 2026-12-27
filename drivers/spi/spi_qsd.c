@@ -2557,7 +2557,7 @@ int fp_spi_clock_get(struct platform_device *pdev)
 		return rc;
 	}
 
-	pr_info("%s sucess\n", __func__);
+	pr_debug("%s sucess\n", __func__);
 	return 0;
 }
 
@@ -2578,7 +2578,7 @@ int fp_spi_clock_set_rate(struct spi_device *spidev)
 
 	msm_spi_clock_set(dd, spidev->max_speed_hz);
 
-	pr_info("%s sucess\n", __func__);
+	pr_debug("%s sucess\n", __func__);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(fp_spi_clock_set_rate);
@@ -2608,9 +2608,10 @@ int fp_spi_clock_enable(struct spi_device *spidev)
 	rc = clk_prepare_enable(dd->pclk);
 	if (rc) {
 		pr_err("%s: unable to enable iface_clk\n", __func__);
+		clk_disable_unprepare(dd->clk);
 		return rc;
 	}
-	pr_info("%s sucess\n", __func__);
+	pr_debug("%s sucess\n", __func__);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(fp_spi_clock_enable);
@@ -2633,7 +2634,7 @@ int fp_spi_clock_disable(struct spi_device *spidev)
 	clk_disable_unprepare(dd->clk);
 	clk_disable_unprepare(dd->pclk);
 
-	pr_info("%s sucess\n", __func__);
+	pr_debug("%s sucess\n", __func__);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(fp_spi_clock_disable);

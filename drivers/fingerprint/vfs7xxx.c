@@ -532,10 +532,10 @@ static int vfsspi_set_clk(struct vfsspi_device_data *vfsspi_device,
 			break;
 		}
 
-		pr_info("%s, clk speed: %d\n", __func__, vfsspi_device->current_spi_speed);
+		pr_debug("%s, clk speed: %d\n", __func__, vfsspi_device->current_spi_speed);
 #ifdef ENABLE_SENSORS_FPRINT_SECURE
 		if (!vfsspi_device->enabled_clk) {
-			pr_info("%s ENABLE_SPI_CLOCK\n", __func__);
+			pr_debug("%s ENABLE_SPI_CLOCK\n", __func__);
 			ret_val = fp_spi_clock_enable(spidev);
 			if (ret_val < 0)
 				pr_err("%s: Unable to enable spi clk\n",
@@ -566,7 +566,7 @@ static int vfsspi_ioctl_disable_spi_clock(
 	int ret_val = 0;
 
 	if (vfsspi_device->enabled_clk) {
-		pr_info("%s DISABLE_SPI_CLOCK\n", __func__);
+		pr_debug("%s DISABLE_SPI_CLOCK\n", __func__);
 		spin_lock_irq(&vfsspi_device->vfs_spi_lock);
 		spidev = spi_dev_get(vfsspi_device->spi);
 		spin_unlock_irq(&vfsspi_device->vfs_spi_lock);
@@ -709,7 +709,7 @@ static int vfsspi_set_drdy_int(struct vfsspi_device_data *vfsspi_device,
 			  device.*/
 			if (gpio_get_value(vfsspi_device->drdy_pin) ==
 				DRDY_ACTIVE_STATUS) {
-				pr_info("%s drdy pin is already active atatus\n", __func__);
+				pr_debug("%s drdy pin is already active atatus\n", __func__);
 				vfsspi_send_drdy_signal(vfsspi_device);
 			}
 	}
@@ -740,16 +740,16 @@ void vfsspi_regulator_onoff(struct vfsspi_device_data *vfsspi_device,
 					gpio_set_value(vfsspi_device->ocp_en, 0);
 			}
 			vfsspi_device->ldo_onoff = onoff;
-			pr_info("%s: %s\n",
+			pr_debug("%s: %s\n",
 				__func__, onoff ? "on" : "off");
 		} else
-			pr_info("%s: can't control in this revion\n", __func__);
+			pr_debug("%s: can't control in this revion\n", __func__);
 	}
 }
 
 static void vfsspi_hardReset(struct vfsspi_device_data *vfsspi_device)
 {
-	pr_info("%s\n", __func__);
+	pr_debug("%s\n", __func__);
 
 	if (vfsspi_device != NULL) {
 		gpio_set_value(vfsspi_device->sleep_pin, 0);
@@ -761,7 +761,7 @@ static void vfsspi_hardReset(struct vfsspi_device_data *vfsspi_device)
 
 static void vfsspi_suspend(struct vfsspi_device_data *vfsspi_device)
 {
-	pr_info("%s\n", __func__);
+	pr_debug("%s\n", __func__);
 
 	if (vfsspi_device != NULL) {
 		gpio_set_value(vfsspi_device->sleep_pin, 0);
@@ -774,9 +774,9 @@ static void vfsspi_ioctl_power_on(struct vfsspi_device_data *vfsspi_device)
 		vfsspi_regulator_onoff(vfsspi_device, true);
 	else {
 		if (vfsspi_device->ldocontrol)
-			pr_info("%s already on\n", __func__);
+			pr_debug("%s already on\n", __func__);
 		else
-			pr_info("%s can't turn on ldo in this rev\n", __func__);
+			pr_debug("%s can't turn on ldo in this rev\n", __func__);
 	}
 }
 
@@ -789,9 +789,9 @@ static void vfsspi_ioctl_power_off(struct vfsspi_device_data *vfsspi_device)
 			gpio_set_value(vfsspi_device->sleep_pin, 0);
 	} else {
 		if (vfsspi_device->ldocontrol)
-			pr_info("%s already off\n", __func__);
+			pr_debug("%s already off\n", __func__);
 		else
-			pr_info("%s can't turn off ldo in this rev\n", __func__);
+			pr_debug("%s can't turn off ldo in this rev\n", __func__);
 	}
 }
 
@@ -835,23 +835,23 @@ static long vfsspi_ioctl(struct file *filp, unsigned int cmd,
 		break;
 #endif
 	case VFSSPI_IOCTL_SET_CLK:
-		pr_info("%s VFSSPI_IOCTL_SET_CLK\n", __func__);
+		pr_debug("%s VFSSPI_IOCTL_SET_CLK\n", __func__);
 		ret_val = vfsspi_set_clk(vfsspi_device, arg);
 		break;
 	case VFSSPI_IOCTL_REGISTER_DRDY_SIGNAL:
-		pr_info("%s VFSSPI_IOCTL_REGISTER_DRDY_SIGNAL\n", __func__);
+		pr_debug("%s VFSSPI_IOCTL_REGISTER_DRDY_SIGNAL\n", __func__);
 		ret_val = vfsspi_register_drdy_signal(vfsspi_device, arg);
 		break;
 	case VFSSPI_IOCTL_SET_DRDY_INT:
-		pr_info("%s VFSSPI_IOCTL_SET_DRDY_INT\n", __func__);
+		pr_debug("%s VFSSPI_IOCTL_SET_DRDY_INT\n", __func__);
 		ret_val = vfsspi_set_drdy_int(vfsspi_device, arg);
 		break;
 	case VFSSPI_IOCTL_POWER_ON:
-		pr_info("%s VFSSPI_IOCTL_POWER_ON\n", __func__);
+		pr_debug("%s VFSSPI_IOCTL_POWER_ON\n", __func__);
 		vfsspi_ioctl_power_on(vfsspi_device);
 		break;
 	case VFSSPI_IOCTL_POWER_OFF:
-		pr_info("%s VFSSPI_IOCTL_POWER_OFF\n", __func__);
+		pr_debug("%s VFSSPI_IOCTL_POWER_OFF\n", __func__);
 		vfsspi_ioctl_power_off(vfsspi_device);
 		break;
 	case VFSSPI_IOCTL_POWER_CONTROL:
@@ -862,10 +862,10 @@ static long vfsspi_ioctl(struct file *filp, unsigned int cmd,
 		break;
 
 	case VFSSPI_IOCTL_SET_SPI_CONFIGURATION:
-		pr_info("%s VFSSPI_IOCTL_SET_SPI_CONFIGURATION\n", __func__);
+		pr_debug("%s VFSSPI_IOCTL_SET_SPI_CONFIGURATION\n", __func__);
 		break;
 	case VFSSPI_IOCTL_RESET_SPI_CONFIGURATION:
-		pr_info("%s VFSSPI_IOCTL_RESET_SPI_CONFIGURATION\n", __func__);
+		pr_debug("%s VFSSPI_IOCTL_RESET_SPI_CONFIGURATION\n", __func__);
 		break;
 	case VFSSPI_IOCTL_CPU_SPEEDUP:
 		if (copy_from_user(&onoff, (void *)arg,
@@ -876,7 +876,7 @@ static long vfsspi_ioctl(struct file *filp, unsigned int cmd,
 		}
 		if (onoff == 1) {
 			u8 retry_cnt = 0;
-			pr_info("%s VFSSPI_IOCTL_CPU_SPPEEDUP ON:%d, retry: %d\n",
+			pr_debug("%s VFSSPI_IOCTL_CPU_SPPEEDUP ON:%d, retry: %d\n",
 					__func__, onoff, retry_cnt);
 			if(vfsspi_device->min_cpufreq_limit){
 				do {
@@ -892,7 +892,7 @@ static long vfsspi_ioctl(struct file *filp, unsigned int cmd,
 			}
 
 		} else if (onoff == 0) {
-			pr_info("%s VFSSPI_IOCTL_CPU_SPEEDUP OFF\n", __func__);
+			pr_debug("%s VFSSPI_IOCTL_CPU_SPEEDUP OFF\n", __func__);
 			if(vfsspi_device->min_cpufreq_limit){
 				ret_val = set_freq_limit(DVFS_FINGER_ID, -1);
 				if (ret_val)
@@ -910,7 +910,7 @@ static long vfsspi_ioctl(struct file *filp, unsigned int cmd,
 		}
 		if ((int)type_check >= SENSOR_UNKNOWN && (int)type_check < (SENSOR_STATUS_SIZE - 1)) {
 			vfsspi_device->sensortype = (int)type_check;
-			pr_info("%s VFSSPI_IOCTL_SET_SENSOR_TYPE :%s\n",
+			pr_debug("%s VFSSPI_IOCTL_SET_SENSOR_TYPE :%s\n",
 					__func__, sensor_status[g_data->sensortype + 1]);
 		} else {
 			pr_err("%sVFSSPI_IOCTL_SET_SENSOR_TYPE : invalid value %d\n",
@@ -926,12 +926,12 @@ static long vfsspi_ioctl(struct file *filp, unsigned int cmd,
 			return -EFAULT;
 		}
 		lockscreen_mode?(fp_lockscreen_mode=true):(fp_lockscreen_mode=false);
-		pr_info("%s VFSSPI_IOCTL_SET_LOCKSCREEN :%s \n",
+		pr_debug("%s VFSSPI_IOCTL_SET_LOCKSCREEN :%s \n",
 				__func__, fp_lockscreen_mode?"ON":"OFF");
 		break;
 #endif
 	case VFSSPI_IOCTL_GET_SENSOR_ORIENT:
-		pr_info("%s: orient is %d(0: normal, 1: upsidedown)\n",
+		pr_debug("%s: orient is %d(0: normal, 1: upsidedown)\n",
 			__func__, vfsspi_device->orient);
 		if (copy_to_user((void *)arg,
 			&(vfsspi_device->orient),
@@ -956,7 +956,7 @@ static int vfsspi_open(struct inode *inode, struct file *filp)
 	struct vfsspi_device_data *vfsspi_device = NULL;
 	int status = -ENXIO;
 
-	pr_info("%s\n", __func__);
+	pr_debug("%s\n", __func__);
 
 	mutex_lock(&device_list_mutex);
 
@@ -1019,7 +1019,7 @@ static int vfsspi_release(struct inode *inode, struct file *filp)
 	struct vfsspi_device_data *vfsspi_device = NULL;
 	int                   status     = 0;
 
-	pr_info("%s\n", __func__);
+	pr_debug("%s\n", __func__);
 
 	mutex_lock(&device_list_mutex);
 	vfsspi_device = filp->private_data;
@@ -1375,7 +1375,7 @@ static void vfsspi_work_func_debug(struct work_struct *work)
 					| gpio_get_value(g_data->ldo_pin);
 	}
 
-	pr_info("%s ldo: %d,"
+	pr_debug("%s ldo: %d,"
 		" sleep: %d, irq: %d, tz: %d, type: %s, cnt_irq: %d\n",
 		__func__,
 		ldo_value, gpio_get_value(g_data->sleep_pin),
@@ -1564,7 +1564,7 @@ static int vfsspi_wakeup_daemon(struct vfsspi_device_data *vfsspi_device)
 			if (wakeup_by_key() == true && 
 				atomic_read(&vfsspi_device->irq_enabled) == DRDY_IRQ_DISABLE) {
 				vfsspi_send_drdy_signal(vfsspi_device);
-				pr_info("%s send signal done!\n", __func__);
+				pr_debug("%s send signal done!\n", __func__);
 			} else {
 				pr_err("%s send signal failed by wakeup(%d)\n",
 					__func__, wakeup_by_key());
@@ -1817,7 +1817,7 @@ static int vfsspi_pm_suspend(struct device *dev)
 #ifdef ENABLE_SENSORS_FPRINT_SECURE
 		vfsspi_ioctl_power_off(g_data);
 #endif
-		pr_info("%s\n", __func__);
+		pr_debug("%s\n", __func__);
 	}
 	return 0;
 }
@@ -1830,7 +1830,7 @@ static int vfsspi_pm_resume(struct device *dev)
 		vfsspi_ioctl_power_on(g_data);
 #endif
 		vfsspi_enable_debug_timer();
-		pr_info("%s\n", __func__);
+		pr_debug("%s\n", __func__);
 	}
 	return 0;
 }
