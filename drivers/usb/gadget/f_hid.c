@@ -45,6 +45,7 @@ struct f_hidg {
 	unsigned short			report_length;
 	unsigned char			protocol;
 	bool				enabled;
+	bool				unbound;
 
 	/* recv report */
 	struct list_head		completed_out_req;
@@ -60,6 +61,7 @@ struct f_hidg {
 
 	int				minor;
 	struct cdev			cdev;
+	struct device			dev;
 	struct usb_function		func;
 
 	struct usb_ep			*in_ep;
@@ -69,6 +71,20 @@ struct f_hidg {
 static inline struct f_hidg *func_to_hidg(struct usb_function *f)
 {
 	return container_of(f, struct f_hidg, func);
+}
+
+static inline struct usb_composite_dev *hidg_get_cdev(struct f_hidg *hidg)
+{
+	return (hidg->func.config && hidg->func.config->cdev)
+		? hidg->func.config->cdev : NULL;
+}
+
+static void hidg_release(struct device *dev)
+{
+	struct f_hidg *hidg = container_of(dev, struct f_hidg, dev);
+
+	kfree(hidg->report_desc);
+	kfree(hidg);
 }
 
 /*-------------------------------------------------------------------------*/
@@ -198,6 +214,7 @@ static ssize_t f_hidg_read(struct file *file, char __user *buffer,
 	struct f_hidg *hidg = file->private_data;
 	struct f_hidg_req_list *list;
 	struct usb_request *req;
+	struct usb_ep *ep;
 	unsigned long flags;
 	int ret;
 
@@ -209,7 +226,7 @@ static ssize_t f_hidg_read(struct file *file, char __user *buffer,
 
 	spin_lock_irqsave(&hidg->spinlock, flags);
 
-#define READ_COND (!list_empty(&hidg->completed_out_req))
+#define READ_COND (!list_empty(&hidg->completed_out_req) || hidg->unbound)
 
 	/* wait for at least one buffer to complete */
 	while (!READ_COND) {
@@ -223,6 +240,11 @@ static ssize_t f_hidg_read(struct file *file, char __user *buffer,
 		spin_lock_irqsave(&hidg->spinlock, flags);
 	}
 
+	if (hidg->unbound) {
+		spin_unlock_irqrestore(&hidg->spinlock, flags);
+		return -ESHUTDOWN;
+	}
+
 	/* pick the first one */
 	list = list_first_entry(&hidg->completed_out_req,
 				struct f_hidg_req_list, list);
@@ -234,6 +256,7 @@ static ssize_t f_hidg_read(struct file *file, char __user *buffer,
 	list_del(&list->list);
 
 	req = list->req;
+	ep = hidg->out_ep;
 	count = min_t(unsigned int, count, req->actual - list->pos);
 	spin_unlock_irqrestore(&hidg->spinlock, flags);
 
@@ -250,18 +273,35 @@ static ssize_t f_hidg_read(struct file *file, char __user *buffer,
 	if (list->pos == req->actual) {
 		kfree(list);
 
-		req->length = hidg->report_length;
-		ret = usb_ep_queue(hidg->out_ep, req, GFP_KERNEL);
-		if (ret < 0) {
-			free_ep_req(hidg->out_ep, req);
-			return ret;
+		mutex_lock(&hidg->lock);
+		spin_lock_irqsave(&hidg->spinlock, flags);
+		if (!hidg->unbound && hidg->enabled && ep && hidg->out_ep == ep) {
+			spin_unlock_irqrestore(&hidg->spinlock, flags);
+			req->length = hidg->report_length;
+			ret = usb_ep_queue(ep, req, GFP_KERNEL);
+			mutex_unlock(&hidg->lock);
+			if (ret < 0) {
+				free_ep_req(ep, req);
+				return ret;
+			}
+		} else {
+			spin_unlock_irqrestore(&hidg->spinlock, flags);
+			mutex_unlock(&hidg->lock);
+			if (ep)
+				free_ep_req(ep, req);
 		}
 	} else {
 		spin_lock_irqsave(&hidg->spinlock, flags);
-		list_add(&list->list, &hidg->completed_out_req);
-		spin_unlock_irqrestore(&hidg->spinlock, flags);
-
-		wake_up(&hidg->read_queue);
+		if (hidg->unbound || !hidg->enabled) {
+			spin_unlock_irqrestore(&hidg->spinlock, flags);
+			kfree(list);
+			if (ep)
+				free_ep_req(ep, req);
+		} else {
+			list_add(&list->list, &hidg->completed_out_req);
+			spin_unlock_irqrestore(&hidg->spinlock, flags);
+			wake_up(&hidg->read_queue);
+		}
 	}
 
 	return count;
@@ -270,25 +310,32 @@ static ssize_t f_hidg_read(struct file *file, char __user *buffer,
 static void f_hidg_req_complete(struct usb_ep *ep, struct usb_request *req)
 {
 	struct f_hidg *hidg = (struct f_hidg *)req->context;
+	struct usb_composite_dev *cdev;
+	unsigned long flags;
 
 	if (!hidg)
 		return;
 
 	if (req->status != 0 && req->status != -ESHUTDOWN &&
 	    req->status != -ECONNRESET) {
-		if (hidg->func.config && hidg->func.config->cdev)
-			ERROR(hidg->func.config->cdev,
-				"End Point Request ERROR: %d\n", req->status);
+		cdev = hidg_get_cdev(hidg);
+		if (cdev)
+			ERROR(cdev, "End Point Request ERROR: %d\n",
+			      req->status);
 	}
 
+	spin_lock_irqsave(&hidg->spinlock, flags);
 	hidg->write_pending = 0;
-	wake_up(&hidg->write_queue);
+	spin_unlock_irqrestore(&hidg->spinlock, flags);
+	wake_up_all(&hidg->write_queue);
 }
 
 static ssize_t f_hidg_write(struct file *file, const char __user *buffer,
 			    size_t count, loff_t *offp)
 {
 	struct f_hidg *hidg  = file->private_data;
+	struct usb_composite_dev *cdev;
+	unsigned long flags;
 	ssize_t status = -ENOMEM;
 
 	if (!access_ok(VERIFY_READ, buffer, count))
@@ -296,15 +343,24 @@ static ssize_t f_hidg_write(struct file *file, const char __user *buffer,
 
 	mutex_lock(&hidg->lock);
 
-	if (!hidg->enabled) {
-		mutex_unlock(&hidg->lock);
-		return -ESHUTDOWN;
-	}
-
-#define WRITE_COND (!hidg->write_pending || !hidg->enabled)
+#define WRITE_COND (!hidg->write_pending || !hidg->enabled || hidg->unbound)
 
 	/* write queue */
-	while (!WRITE_COND) {
+	while (true) {
+		bool can_write;
+
+		spin_lock_irqsave(&hidg->spinlock, flags);
+		if (hidg->unbound || !hidg->enabled || !hidg->req || !hidg->in_ep) {
+			spin_unlock_irqrestore(&hidg->spinlock, flags);
+			mutex_unlock(&hidg->lock);
+			return -ESHUTDOWN;
+		}
+		can_write = !hidg->write_pending;
+		spin_unlock_irqrestore(&hidg->spinlock, flags);
+
+		if (can_write)
+			break;
+
 		mutex_unlock(&hidg->lock);
 		if (file->f_flags & O_NONBLOCK)
 			return -EAGAIN;
@@ -316,34 +372,41 @@ static ssize_t f_hidg_write(struct file *file, const char __user *buffer,
 		mutex_lock(&hidg->lock);
 	}
 
-	if (!hidg->enabled) {
-		mutex_unlock(&hidg->lock);
-		return -ESHUTDOWN;
-	}
-
 	count  = min_t(unsigned, count, hidg->report_length);
 	status = copy_from_user(hidg->req->buf, buffer, count);
 
 	if (status != 0) {
-		ERROR(hidg->func.config->cdev,
-			"copy_from_user error\n");
+		cdev = hidg_get_cdev(hidg);
+		if (cdev)
+			ERROR(cdev, "copy_from_user error\n");
 		mutex_unlock(&hidg->lock);
 		return -EINVAL;
 	}
 
+	spin_lock_irqsave(&hidg->spinlock, flags);
+	if (hidg->unbound || !hidg->enabled || !hidg->req || !hidg->in_ep) {
+		spin_unlock_irqrestore(&hidg->spinlock, flags);
+		mutex_unlock(&hidg->lock);
+		return -ESHUTDOWN;
+	}
 	hidg->req->status   = 0;
 	hidg->req->zero     = 0;
 	hidg->req->length   = count;
 	hidg->req->complete = f_hidg_req_complete;
 	hidg->req->context  = hidg;
 	hidg->write_pending = 1;
+	spin_unlock_irqrestore(&hidg->spinlock, flags);
 
 	status = usb_ep_queue(hidg->in_ep, hidg->req, GFP_ATOMIC);
 	if (status < 0) {
-		ERROR(hidg->func.config->cdev,
-			"usb_ep_queue error on int endpoint %zd\n", status);
+		cdev = hidg_get_cdev(hidg);
+		if (cdev)
+			ERROR(cdev, "usb_ep_queue error on int endpoint %zd\n",
+			      status);
+		spin_lock_irqsave(&hidg->spinlock, flags);
 		hidg->write_pending = 0;
-		wake_up(&hidg->write_queue);
+		spin_unlock_irqrestore(&hidg->spinlock, flags);
+		wake_up_all(&hidg->write_queue);
 	} else {
 		status = count;
 	}
@@ -356,16 +419,23 @@ static ssize_t f_hidg_write(struct file *file, const char __user *buffer,
 static unsigned int f_hidg_poll(struct file *file, poll_table *wait)
 {
 	struct f_hidg	*hidg  = file->private_data;
+	unsigned long	flags;
 	unsigned int	ret = 0;
 
 	poll_wait(file, &hidg->read_queue, wait);
 	poll_wait(file, &hidg->write_queue, wait);
 
-	if (WRITE_COND)
-		ret |= POLLOUT | POLLWRNORM;
+	spin_lock_irqsave(&hidg->spinlock, flags);
+	if (hidg->unbound) {
+		ret = POLLERR | POLLHUP;
+	} else {
+		if (WRITE_COND)
+			ret |= POLLOUT | POLLWRNORM;
 
-	if (READ_COND)
-		ret |= POLLIN | POLLRDNORM;
+		if (READ_COND)
+			ret |= POLLIN | POLLRDNORM;
+	}
+	spin_unlock_irqrestore(&hidg->spinlock, flags);
 
 	return ret;
 }
@@ -383,6 +453,14 @@ static int f_hidg_open(struct inode *inode, struct file *fd)
 {
 	struct f_hidg *hidg =
 		container_of(inode->i_cdev, struct f_hidg, cdev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&hidg->spinlock, flags);
+	if (hidg->unbound) {
+		spin_unlock_irqrestore(&hidg->spinlock, flags);
+		return -ENODEV;
+	}
+	spin_unlock_irqrestore(&hidg->spinlock, flags);
 
 	fd->private_data = hidg;
 
@@ -414,18 +492,26 @@ static void hidg_set_report_complete(struct usb_ep *ep, struct usb_request *req)
 	struct f_hidg_req_list *req_list;
 	unsigned long flags;
 
-	if (req->status != 0) {
+	if (!hidg || req->status != 0) {
 		free_ep_req(ep, req);
 		return;
 	}
 
 	req_list = kzalloc(sizeof(*req_list), GFP_ATOMIC);
-	if (!req_list)
+	if (!req_list) {
+		free_ep_req(ep, req);
 		return;
+	}
 
 	req_list->req = req;
 
 	spin_lock_irqsave(&hidg->spinlock, flags);
+	if (hidg->unbound || !hidg->enabled) {
+		spin_unlock_irqrestore(&hidg->spinlock, flags);
+		kfree(req_list);
+		free_ep_req(ep, req);
+		return;
+	}
 	list_add_tail(&req_list->list, &hidg->completed_out_req);
 	spin_unlock_irqrestore(&hidg->spinlock, flags);
 
@@ -545,36 +631,47 @@ static void hidg_disable(struct usb_function *f)
 {
 	struct f_hidg *hidg = func_to_hidg(f);
 	struct f_hidg_req_list *list, *next;
+	struct usb_ep *in_ep;
+	struct usb_ep *out_ep;
+	LIST_HEAD(free_list);
 	unsigned long flags;
 
+	spin_lock_irqsave(&hidg->spinlock, flags);
 	hidg->enabled = false;
+	in_ep = hidg->in_ep;
+	out_ep = hidg->out_ep;
+	spin_unlock_irqrestore(&hidg->spinlock, flags);
 
-	if (hidg->in_ep && hidg->in_ep->driver_data == hidg) {
-		usb_ep_disable(hidg->in_ep);
-		hidg->in_ep->driver_data = NULL;
+	if (in_ep && in_ep->driver_data == hidg) {
+		usb_ep_disable(in_ep);
+		in_ep->driver_data = NULL;
 	}
 
-	if (hidg->out_ep && hidg->out_ep->driver_data == hidg) {
-		usb_ep_disable(hidg->out_ep);
-		hidg->out_ep->driver_data = NULL;
+	if (out_ep && out_ep->driver_data == hidg) {
+		usb_ep_disable(out_ep);
+		out_ep->driver_data = NULL;
 	}
 
 	spin_lock_irqsave(&hidg->spinlock, flags);
-	list_for_each_entry_safe(list, next, &hidg->completed_out_req, list) {
-		free_ep_req(hidg->out_ep, list->req);
+	list_splice_init(&hidg->completed_out_req, &free_list);
+	hidg->write_pending = 0;
+	spin_unlock_irqrestore(&hidg->spinlock, flags);
+
+	list_for_each_entry_safe(list, next, &free_list, list) {
+		if (out_ep)
+			free_ep_req(out_ep, list->req);
 		list_del(&list->list);
 		kfree(list);
 	}
-	spin_unlock_irqrestore(&hidg->spinlock, flags);
 
-	hidg->write_pending = 0;
-	wake_up(&hidg->write_queue);
+	wake_up_all(&hidg->write_queue);
 }
 
 static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 {
 	struct usb_composite_dev		*cdev = f->config->cdev;
 	struct f_hidg				*hidg = func_to_hidg(f);
+	unsigned long flags;
 	int i, status = 0;
 
 	VDBG(cdev, "hidg_set_alt intf:%d alt:%d\n", intf, alt);
@@ -613,10 +710,15 @@ static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 		}
 		status = usb_ep_enable(hidg->out_ep);
 		if (status < 0) {
-			ERROR(cdev, "Enable IN endpoint FAILED!\n");
+			ERROR(cdev, "Enable OUT endpoint FAILED!\n");
 			goto fail;
 		}
 		hidg->out_ep->driver_data = hidg;
+
+		spin_lock_irqsave(&hidg->spinlock, flags);
+		if (!hidg->unbound)
+			hidg->enabled = true;
+		spin_unlock_irqrestore(&hidg->spinlock, flags);
 
 		/*
 		 * allocate a bunch of read buffers and queue them all at once.
@@ -630,22 +732,25 @@ static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 				req->context  = hidg;
 				status = usb_ep_queue(hidg->out_ep, req,
 						      GFP_ATOMIC);
-				if (status)
+				if (status) {
 					ERROR(cdev, "%s queue req --> %d\n",
 						hidg->out_ep->name, status);
+					free_ep_req(hidg->out_ep, req);
+				}
 			} else {
-				usb_ep_disable(hidg->out_ep);
-				hidg->out_ep->driver_data = NULL;
 				status = -ENOMEM;
-				goto fail;
 			}
 		}
+	} else if (!status) {
+		spin_lock_irqsave(&hidg->spinlock, flags);
+		if (!hidg->unbound)
+			hidg->enabled = true;
+		spin_unlock_irqrestore(&hidg->spinlock, flags);
 	}
 
-	if (!status)
-		hidg->enabled = true;
-
 fail:
+	if (status)
+		hidg_disable(f);
 	return status;
 }
 
@@ -722,29 +827,31 @@ static int hidg_bind(struct usb_configuration *c, struct usb_function *f)
 	if (status)
 		goto fail;
 
-	mutex_init(&hidg->lock);
-	spin_lock_init(&hidg->spinlock);
-	init_waitqueue_head(&hidg->write_queue);
-	init_waitqueue_head(&hidg->read_queue);
-	INIT_LIST_HEAD(&hidg->completed_out_req);
-
 	/* create char device */
 	cdev_init(&hidg->cdev, &f_hidg_fops);
+	hidg->cdev.owner = THIS_MODULE;
+	hidg->cdev.kobj.parent = &hidg->dev.kobj;
 	dev = MKDEV(major, hidg->minor);
 	status = cdev_add(&hidg->cdev, dev, 1);
 	if (status)
 		goto fail;
 
-	device_create(hidg_class, NULL, dev, NULL, "%s%d", "hidg", hidg->minor);
+	status = device_add(&hidg->dev);
+	if (status)
+		goto fail_cdev;
 
 	return 0;
 
+fail_cdev:
+	cdev_del(&hidg->cdev);
 fail:
-	ERROR(f->config->cdev, "hidg_bind FAILED\n");
+	if (f->config && f->config->cdev)
+		ERROR(f->config->cdev, "hidg_bind FAILED\n");
 	if (hidg->req != NULL) {
 		kfree(hidg->req->buf);
 		if (hidg->in_ep != NULL)
 			usb_ep_free_request(hidg->in_ep, hidg->req);
+		hidg->req = NULL;
 	}
 
 	usb_free_all_descriptors(f);
@@ -754,21 +861,34 @@ fail:
 static void hidg_unbind(struct usb_configuration *c, struct usb_function *f)
 {
 	struct f_hidg *hidg = func_to_hidg(f);
+	unsigned long flags;
 
-	device_destroy(hidg_class, MKDEV(major, hidg->minor));
+	device_del(&hidg->dev);
 	cdev_del(&hidg->cdev);
+
+	mutex_lock(&hidg->lock);
+	spin_lock_irqsave(&hidg->spinlock, flags);
+	hidg->unbound = true;
+	hidg->enabled = false;
+	spin_unlock_irqrestore(&hidg->spinlock, flags);
 
 	/* disable both endpoints, drain OUT queue, and free IN request */
 	hidg_disable(f);
 	if (hidg->req) {
 		kfree(hidg->req->buf);
 		usb_ep_free_request(hidg->in_ep, hidg->req);
+		hidg->req = NULL;
 	}
+	hidg->in_ep = NULL;
+	hidg->out_ep = NULL;
+
+	wake_up_all(&hidg->read_queue);
+	wake_up_all(&hidg->write_queue);
+	mutex_unlock(&hidg->lock);
 
 	usb_free_all_descriptors(f);
 
-	kfree(hidg->report_desc);
-	kfree(hidg);
+	put_device(&hidg->dev);
 }
 
 /*-------------------------------------------------------------------------*/
@@ -799,6 +919,9 @@ int hidg_bind_config(struct usb_configuration *c,
 {
 	struct f_hidg *hidg;
 	int status;
+
+	if (!hidg_class || !major)
+		return -ENODEV;
 
 	if (index >= minors)
 		return -ENOENT;
@@ -842,14 +965,28 @@ int hidg_bind_config(struct usb_configuration *c,
 	hidg->func.disable = hidg_disable;
 	hidg->func.setup   = hidg_setup;
 
+	mutex_init(&hidg->lock);
+	spin_lock_init(&hidg->spinlock);
+	init_waitqueue_head(&hidg->write_queue);
+	init_waitqueue_head(&hidg->read_queue);
+	INIT_LIST_HEAD(&hidg->completed_out_req);
+
+	device_initialize(&hidg->dev);
+	hidg->dev.release = hidg_release;
+	hidg->dev.class = hidg_class;
+	hidg->dev.devt = MKDEV(major, hidg->minor);
+	status = dev_set_name(&hidg->dev, "hidg%d", hidg->minor);
+	if (status) {
+		put_device(&hidg->dev);
+		return status;
+	}
+
 	/* this could me made configurable at some point */
 	hidg->qlen	   = 4;
 
 	status = usb_add_function(c, &hidg->func);
-	if (status) {
-		kfree(hidg->report_desc);
-		kfree(hidg);
-	}
+	if (status)
+		put_device(&hidg->dev);
 
 	return status;
 }
@@ -860,11 +997,19 @@ int ghid_setup(struct usb_gadget *g, int count)
 	dev_t dev;
 
 	hidg_class = class_create(THIS_MODULE, "hidg");
+	if (IS_ERR(hidg_class)) {
+		status = PTR_ERR(hidg_class);
+		hidg_class = NULL;
+		return status;
+	}
 
 	status = alloc_chrdev_region(&dev, 0, count, "hidg");
 	if (!status) {
 		major = MAJOR(dev);
 		minors = count;
+	} else {
+		class_destroy(hidg_class);
+		hidg_class = NULL;
 	}
 
 	return status;
@@ -877,6 +1022,8 @@ void ghid_cleanup(void)
 		major = minors = 0;
 	}
 
-	class_destroy(hidg_class);
-	hidg_class = NULL;
+	if (hidg_class) {
+		class_destroy(hidg_class);
+		hidg_class = NULL;
+	}
 }
