@@ -41,6 +41,7 @@
 #include <soc/qcom/rpm-smd.h>
 #include <soc/qcom/scm.h>
 #include <linux/debugfs.h>
+#include <linux/uaccess.h>
 #include <linux/pm_opp.h>
 #include <linux/sched/rt.h>
 #include <linux/notifier.h>

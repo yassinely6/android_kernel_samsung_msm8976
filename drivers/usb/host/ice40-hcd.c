@@ -2411,9 +2411,11 @@ static int ice40_spi_probe(struct spi_device *spi)
 	 * Enable all our trace points. Useful in debugging card
 	 * enumeration issues.
 	 */
+#ifdef CONFIG_EVENT_TRACING
 	ret = trace_set_clr_event(__stringify(TRACE_SYSTEM), NULL, 1);
 	if (ret < 0)
 		pr_err("fail to enable trace points with %d\n", ret);
+#endif
 
 	ihcd->wq = create_singlethread_workqueue("ice40_wq");
 	if (!ihcd->wq) {

@@ -392,7 +392,9 @@ int __init sec_debug_summary_init(void)
 	sec_debug_summary_set_kallsyms_info(secdbg_apss);
 
 	_set_kconst(secdbg_apss);
+#ifdef CONFIG_MSM_RTB
 	sec_debug_summary_set_rtb_info(secdbg_apss);
+#endif
 		
 	/* fill magic nubmer last to ensure data integrity when the magic
 	 * numbers are written
