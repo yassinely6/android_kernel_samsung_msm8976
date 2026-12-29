@@ -292,5 +292,6 @@ struct cgroup_subsys cpuacct_subsys = {
 	.css_free	= cpuacct_css_free,
 	.subsys_id	= cpuacct_subsys_id,
 	.base_cftypes	= files,
+	.allow_attach	= subsys_cgroup_allow_attach,
 	.early_init	= 1,
 };
