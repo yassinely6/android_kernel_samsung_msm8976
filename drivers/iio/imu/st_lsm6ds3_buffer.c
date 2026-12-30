@@ -267,7 +267,7 @@ static irqreturn_t st_lsm6ds3_accel_gyro_trigger_handler(int irq, void *p)
 	if (sdata->sindex == ST_INDIO_DEV_ACCEL) {
 		if (((s64)ST_LMS6DS3_PRINT_SEC * MSEC_PER_SEC) <=
 				(sdata->poll_delay * acc_cnt)) {
-			pr_info("%s, acc_x = %d, acc_y = %d, acc_z = %d, err = %d\n",
+			pr_debug("%s, acc_x = %d, acc_y = %d, acc_z = %d, err = %d\n",
 				__func__, sdata->cdata->accel_data[0],
 				sdata->cdata->accel_data[1],
 				sdata->cdata->accel_data[2],
@@ -279,7 +279,7 @@ static irqreturn_t st_lsm6ds3_accel_gyro_trigger_handler(int irq, void *p)
 	} else if(sdata->sindex == ST_INDIO_DEV_GYRO) {
 		if (((s64)ST_LMS6DS3_PRINT_SEC * MSEC_PER_SEC) <=
 				(sdata->poll_delay * gyro_cnt)) {
-			pr_info("%s, gyro_x = %d, gyro_y = %d, gyro_z = %d, err = %d\n",
+			pr_debug("%s, gyro_x = %d, gyro_y = %d, gyro_z = %d, err = %d\n",
 				__func__, sdata->cdata->gyro_data[0],
 				sdata->cdata->gyro_data[1],
 				sdata->cdata->gyro_data[2],
