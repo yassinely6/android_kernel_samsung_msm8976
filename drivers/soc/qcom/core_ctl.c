@@ -552,6 +552,7 @@ static bool eval_need(struct cpu_data *f)
 	unsigned int need_cpus = 0, last_need, thres_idx;
 	int ret = 0;
 	bool need_flag = false;
+	bool retry_offline = false;
 	s64 now;
 
 	if (unlikely(!f->inited))
@@ -565,14 +566,18 @@ static bool eval_need(struct cpu_data *f)
 		else if (c->busy < f->busy_down_thres[thres_idx])
 			c->is_busy = false;
 		need_cpus += c->is_busy;
+		if (c->online && c->not_preferred && !c->is_busy)
+			retry_offline = true;
 	}
 	need_cpus = apply_task_need(f, need_cpus);
+	if (retry_offline)
+		retry_offline = f->online_cpus > apply_limits(f, need_cpus);
 	need_flag = apply_limits(f, need_cpus) != apply_limits(f, f->need_cpus);
 	last_need = f->need_cpus;
 
 	now = core_ctl_get_time();
 
-	if (need_cpus == last_need) {
+	if (need_cpus == last_need && !retry_offline) {
 		f->need_ts = now;
 		spin_unlock_irqrestore(&state_lock, flags);
 		return 0;
@@ -580,7 +585,7 @@ static bool eval_need(struct cpu_data *f)
 
 	if (need_cpus > last_need) {
 		ret = 1;
-	} else if (need_cpus < last_need) {
+	} else if (need_cpus < last_need || retry_offline) {
 		s64 elapsed = now - f->need_ts;
 		if (elapsed >= f->offline_delay_ms) {
 			ret = 1;
@@ -595,10 +600,11 @@ static bool eval_need(struct cpu_data *f)
 		f->need_cpus = need_cpus;
 	}
 
-	trace_core_ctl_eval_need(f->cpu, last_need, need_cpus, ret && need_flag);
+	trace_core_ctl_eval_need(f->cpu, last_need, need_cpus,
+				 ret && (need_flag || retry_offline));
 	spin_unlock_irqrestore(&state_lock, flags);
 
-	return ret && need_flag;
+	return ret && (need_flag || retry_offline);
 }
 
 static void apply_need(struct cpu_data *f)
@@ -714,6 +720,13 @@ static void __ref offline_cpus(struct cpu_data *f, unsigned int target,
 				return;
 
 			if (!force && c->is_busy)
+				continue;
+
+			/*
+			 * Keep the policy leader online as the last core so its
+			 * cpufreq sysfs kobject stays attached while siblings run.
+			 */
+			if (!force && c->cpu == f->first_cpu && f->online_cpus > 1)
 				continue;
 
 			pr_debug("Trying to Offline CPU%u\n", c->cpu);
